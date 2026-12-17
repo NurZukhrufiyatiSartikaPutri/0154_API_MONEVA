@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# Environment (jangan pernah di-commit)
+.env
+.env.*
+!.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Build / coverage
+coverage/
+dist/
