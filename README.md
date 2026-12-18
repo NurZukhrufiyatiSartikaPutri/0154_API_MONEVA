@@ -31,13 +31,15 @@ backend/
 ├── package.json
 ├── .env.example            # Contoh konfigurasi environment
 ├── src/
-│   ├── config/             # Konfigurasi (env, database pada Hari 2)
+│   ├── config/             # Konfigurasi env dan koneksi Sequelize/PostgreSQL
+│   ├── database/           # Script db:sync, CHECK constraint, seeder kategori bawaan
 │   ├── routes/             # Definisi endpoint
 │   ├── controllers/        # Handler request/response
 │   ├── services/           # Logika bisnis
-│   ├── models/             # Model Sequelize
-│   ├── middlewares/        # Error handler, auth (JWT), dll.
-│   └── validators/         # Skema validasi input
+│   ├── models/             # 8 model Sequelize + relasi
+│   ├── middlewares/        # Auth (JWT), validasi, error handler
+│   ├── utils/              # AppError, asyncHandler
+│   └── validators/         # Skema validasi input (Zod)
 └── tests/                  # Uji otomatis (node:test)
 ```
 
@@ -56,11 +58,14 @@ npm install
 copy .env.example .env        # Windows (PowerShell/CMD)
 # cp .env.example .env        # Linux/macOS
 
-# 4. Jalankan server
+# 4. Buat tabel di PostgreSQL (database moneva_db harus sudah dibuat, lihat bagian Database)
+npm run db:sync
+
+# 5. Jalankan server
 npm run dev                   # mode pengembangan (nodemon)
 # npm start                   # mode biasa
 
-# 5. Jalankan uji otomatis
+# 6. Jalankan uji otomatis (membutuhkan PostgreSQL aktif)
 npm test
 ```
 
@@ -94,11 +99,78 @@ Respons `200 OK`:
 |---|---|---|
 | `NODE_ENV` | Mode aplikasi | `development` |
 | `PORT` | Port server | `3000` |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Koneksi PostgreSQL (dipakai mulai Hari 2) | `localhost`, `5432`, `moneva_db`, `postgres`, - |
+| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Koneksi PostgreSQL | `localhost`, `5432`, `moneva_db`, `postgres`, - |
 | `JWT_SECRET`, `JWT_EXPIRES_IN` | Secret dan masa berlaku token | -, `7d` |
 | `BCRYPT_SALT_ROUNDS` | Cost factor bcrypt | `10` |
 
 > File `.env` tidak ikut di-commit. Gunakan `.env.example` sebagai acuan.
+
+## Database (PostgreSQL)
+
+1. Buat database kosong bernama `moneva_db` (mis. lewat pgAdmin).
+2. Isi `DB_*` pada `.env`, lalu jalankan `npm run db:sync`. Script ini membuat 8 tabel dan CHECK constraint, aman dijalankan berulang (tidak menghapus data).
+
+| Tabel | Keterangan | Aturan penting |
+|---|---|---|
+| `users` | Akun pengguna | `email` UNIQUE, `password_hash` (bcrypt) |
+| `money_sources` | Rekening bank, e-wallet, tunai | ENUM `BANK/EWALLET/CASH`, UNIQUE `(user_id, name)` |
+| `categories` | Kategori pemasukan/pengeluaran | ENUM `INCOME/EXPENSE`, UNIQUE `(user_id, type, name)` |
+| `transactions` | Pemasukan, pengeluaran, biaya admin transfer | `CHECK amount > 0`, `transfer_id` nullable (UNIQUE) |
+| `transfers` | Perpindahan dana antar-sumber | `CHECK amount > 0`, `admin_fee >= 0`, `from_source_id <> to_source_id` |
+| `budgets` | Anggaran per kategori per bulan | UNIQUE `(user_id, category_id, period_month)`, `period_month` tanggal 1, `alert_threshold` default 80 |
+| `savings_goals` | Target tabungan | `CHECK target_amount > 0` |
+| `savings_contributions` | Setoran tabungan | `CHECK amount > 0`, `goal_id` ON DELETE CASCADE |
+
+Semua PK bertipe `UUID`, nominal `NUMERIC(15,2)` (tanpa `FLOAT`), dan seluruh foreign key `ON DELETE RESTRICT` kecuali `savings_contributions.goal_id`. Saldo sumber uang tidak disimpan, melainkan dihitung dinamis (REQ-SRC-5).
+
+## Endpoint API
+
+| Method | Endpoint | Auth | Keterangan |
+|---|---|---|---|
+| GET | `/api/v1/health` | - | Healthcheck |
+| POST | `/api/v1/auth/register` | - | Registrasi akun + 14 kategori bawaan (`201`) |
+| POST | `/api/v1/auth/login` | - | Login, mengembalikan token JWT (`200`) |
+| PUT | `/api/v1/auth/password` | Bearer | Ubah kata sandi (`200`) |
+
+Contoh `POST /api/v1/auth/register`:
+
+```json
+{ "name": "Nur", "email": "nur@example.com", "password": "minimal8karakter" }
+```
+
+Contoh `POST /api/v1/auth/login` (respons `200`):
+
+```json
+{
+  "success": true,
+  "message": "Login berhasil",
+  "data": {
+    "token": "<jwt>",
+    "tokenType": "Bearer",
+    "expiresIn": "7d",
+    "user": { "id": "...", "name": "Nur", "email": "nur@example.com" }
+  }
+}
+```
+
+Contoh `PUT /api/v1/auth/password` (header `Authorization: Bearer <token>`):
+
+```json
+{ "oldPassword": "kata_sandi_lama", "newPassword": "kata_sandi_baru_min8" }
+```
+
+Format error terstruktur (error per kolom memudahkan aplikasi mobile menampilkan pesan di dekat input):
+
+```json
+{
+  "success": false,
+  "message": "Data yang dikirim tidak valid",
+  "code": "VALIDATION_ERROR",
+  "errors": [{ "field": "password", "message": "Kata sandi minimal 8 karakter" }]
+}
+```
+
+Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `INVALID_CREDENTIALS` (401, pesan umum), `UNAUTHORIZED` / `INVALID_TOKEN` / `TOKEN_EXPIRED` (401), `EMAIL_ALREADY_EXISTS` (409).
 
 ## Log Pertemuan 9–13
 
@@ -108,7 +180,7 @@ Respons `200 OK`:
 | 10 | Jumat, 20 Nov 2026 | Draft awal SRS **v0.1** (22 Nov) dan revisi **v0.2** penambahan fitur Target Tabungan (24 Nov) | Selesai |
 | 11 | Jumat, 27 Nov 2026 | Revisi SRS **v0.3** pemindahan diagram ke Appendix A dan swimlane Aktor/Sistem/Database (27 Nov); **v0.4** perapian Use Case Diagram (include/extend) | Selesai |
 | 12 | Jumat, 4 Des 2026 | Revisi SRS **v0.5** diagram arsitektur dan Use Case (4 Des); **v0.6** analisis struktur basis data + Relational Analysis Table/RAT (5 Des) | Selesai |
-| 13 | Jumat, 11 Des 2026 s.d. 17 Des | Review dan finalisasi SRS v0.6, persiapan environment, dan inisialisasi awal Backend | Berjalan |
+| 13 | Jumat, 11 Des 2026 s.d. 17 Des | Review dan finalisasi SRS v0.6, persiapan environment, dan inisialisasi awal Backend | Selesai |
 
 ### Progres Pertemuan 13 (Backend)
 
@@ -116,10 +188,18 @@ Respons `200 OK`:
 |---|---|---|
 | 17 Des 2026 | Inisialisasi proyek Express.js: `package.json`, dependencies, struktur folder modular, `.env`/`.env.example`, `.gitignore`, `app.js`/`server.js`, endpoint `GET /api/v1/health`, handler error terpusat, dan uji otomatis healthcheck | Selesai |
 
+## Log Pertemuan 14 (Backend)
+
+| Tanggal | Progres | Status |
+|---|---|---|
+| 18 Des 2026 | Konfigurasi Sequelize + PostgreSQL lokal; 8 model tabel beserta relasi dan constraint sesuai SRS v0.6; autentikasi (Register + seeder kategori bawaan, Login JWT, Ubah Kata Sandi); 15 uji otomatis | Selesai |
+| 19 Des 2026 | Manajemen Sumber Uang, Kategori, dan Transaksi | Belum dimulai |
+| 20 Des 2026 | Transfer, Anggaran, Laporan, Dashboard, Target Tabungan + verifikasi seluruh endpoint | Belum dimulai |
+
 ## Rencana Selanjutnya
 
 | Tahap | Rencana | Status |
 |---|---|---|
-| Pertemuan 14 (18–20 Des) | Konfigurasi Sequelize + PostgreSQL, 8 model tabel, Autentikasi, Sumber Uang, Kategori, Transaksi, Transfer, Anggaran, Laporan, Dashboard, Target Tabungan | Belum dimulai |
+| Pertemuan 14 (Mobile, 21–24 Des) | Aplikasi Android (Kotlin, Jetpack Compose, MVVM) | Belum dimulai |
 | Pertemuan 15 (25 Des) | Evaluasi kelas dan penyempurnaan | Belum dimulai |
 | Pertemuan 16 (26 Des) | Pengujian end-to-end, perbaikan akhir, dan finalisasi dokumentasi | Belum dimulai |
