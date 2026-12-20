@@ -38,7 +38,7 @@ backend/
 │   ├── services/           # Logika bisnis
 │   ├── models/             # 8 model Sequelize + relasi
 │   ├── middlewares/        # Auth (JWT), validasi, error handler
-│   ├── utils/              # AppError, asyncHandler
+│   ├── utils/              # AppError, asyncHandler, date, money
 │   └── validators/         # Skema validasi input (Zod)
 └── tests/                  # Uji otomatis (node:test)
 ```
@@ -131,6 +131,18 @@ Semua PK bertipe `UUID`, nominal `NUMERIC(15,2)` (tanpa `FLOAT`), dan seluruh fo
 | POST | `/api/v1/auth/register` | - | Registrasi akun + 14 kategori bawaan (`201`) |
 | POST | `/api/v1/auth/login` | - | Login, mengembalikan token JWT (`200`) |
 | PUT | `/api/v1/auth/password` | Bearer | Ubah kata sandi (`200`) |
+| GET | `/api/v1/sources` | Bearer | Daftar sumber uang aktif + saldo terkini & total (`?includeInactive=true`) |
+| POST | `/api/v1/sources` | Bearer | Tambah sumber uang (`201`) |
+| PUT | `/api/v1/sources/:id` | Bearer | Ubah nama, jenis, saldo awal, atau status aktif sumber uang |
+| DELETE | `/api/v1/sources/:id` | Bearer | Hapus permanen jika belum dipakai, arsipkan jika sudah dipakai (REQ-SRC-6) |
+| GET | `/api/v1/categories?type=` | Bearer | Daftar kategori (`INCOME` / `EXPENSE`) |
+| POST | `/api/v1/categories` | Bearer | Tambah kategori (`201`) |
+| PUT | `/api/v1/categories/:id` | Bearer | Ubah nama kategori |
+| DELETE | `/api/v1/categories/:id` | Bearer | Hapus kategori; dukung pindah data (`moveToCategoryId`) |
+| GET | `/api/v1/transactions` | Bearer | Riwayat transaksi + filter (`from`, `to`, `sourceId`, `categoryId`, `type`, `search`), paginasi (`page`, `limit`) |
+| POST | `/api/v1/transactions` | Bearer | Catat pemasukan/pengeluaran (`201`) + `budgetAlert` |
+| PUT | `/api/v1/transactions/:id` | Bearer | Ubah transaksi + `budgetAlert` |
+| DELETE | `/api/v1/transactions/:id` | Bearer | Hapus transaksi + `budgetAlert` |
 
 Contoh `POST /api/v1/auth/register`:
 
@@ -170,7 +182,14 @@ Format error terstruktur (error per kolom memudahkan aplikasi mobile menampilkan
 }
 ```
 
-Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `INVALID_CREDENTIALS` (401, pesan umum), `UNAUTHORIZED` / `INVALID_TOKEN` / `TOKEN_EXPIRED` (401), `EMAIL_ALREADY_EXISTS` (409).
+Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `CATEGORY_TYPE_MISMATCH` (400), `INVALID_CREDENTIALS` (401, pesan umum), `UNAUTHORIZED` / `INVALID_TOKEN` / `TOKEN_EXPIRED` (401), `NOT_FOUND` / `SOURCE_NOT_FOUND` / `CATEGORY_NOT_FOUND` / `TRANSACTION_NOT_FOUND` (404), `EMAIL_ALREADY_EXISTS` / `SOURCE_NAME_EXISTS` / `CATEGORY_NAME_EXISTS` / `SOURCE_INACTIVE` / `CATEGORY_IN_USE` / `BUDGET_CONFLICT` / `INSUFFICIENT_BALANCE` / `TRANSFER_FEE_TRANSACTION` (409).
+
+### Aturan Bisnis Khusus (Sumber Uang, Kategori, Transaksi)
+
+- **Overdraft (`409 INSUFFICIENT_BALANCE`):** Jika pengeluaran melebihi saldo sumber uang, server mengembalikan `409` beserta detail `currentBalance`, `amount`, dan `shortfall`. Kirim `confirmOverdraft: true` pada request untuk tetap menyimpan (REQ-TRX-8).
+- **Hapus / Pindah Kategori (`409 CATEGORY_IN_USE`):** Kategori yang masih dipakai transaksi atau anggaran ditolak `409` beserta jumlah pemakaian. Kirim `moveToCategoryId` (query atau body JSON) dengan kategori bertipe sama untuk memindahkan data secara atomik lalu menghapus kategori asal (REQ-CAT-4).
+- **Peringatan Anggaran (`budgetAlert`):** Respons `POST`, `PUT`, dan `DELETE /api/v1/transactions` selalu menyertakan field `budgetAlert` bernilai `NEAR_LIMIT`, `EXCEEDED`, atau `null` tanpa menghalangi penyimpanan transaksi (REQ-BDG-5 s.d. 7).
+- **Sumber Uang Arsip & Biaya Admin:** Sumber uang yang sudah dipakai transaksi/transfer diarsipkan (`is_active = false`) saat dihapus dan ditolak (`409 SOURCE_INACTIVE`) untuk transaksi baru. Transaksi biaya admin (`transferId` terisi) tidak dapat diubah/dihapus langsung dari `/transactions` (`409 TRANSFER_FEE_TRANSACTION`).
 
 ## Log Pertemuan 9–13
 
@@ -193,7 +212,7 @@ Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `INVAL
 | Tanggal | Progres | Status |
 |---|---|---|
 | 18 Des 2026 | Konfigurasi Sequelize + PostgreSQL lokal; 8 model tabel beserta relasi dan constraint sesuai SRS v0.6; autentikasi (Register + seeder kategori bawaan, Login JWT, Ubah Kata Sandi); 15 uji otomatis | Selesai |
-| 19 Des 2026 | Manajemen Sumber Uang, Kategori, dan Transaksi | Belum dimulai |
+| 19–20 Des 2026 | API Manajemen Sumber Uang (saldo dinamis + arsip/hapus), Manajemen Kategori (validasi duplikat + pindah kategori `moveToCategoryId`), dan Transaksi (CRUD, filter/pencarian/paginasi, overdraft `409`, `budgetAlert`); 43 uji otomatis lolos | Selesai |
 | 20 Des 2026 | Transfer, Anggaran, Laporan, Dashboard, Target Tabungan + verifikasi seluruh endpoint | Belum dimulai |
 
 ## Rencana Selanjutnya
