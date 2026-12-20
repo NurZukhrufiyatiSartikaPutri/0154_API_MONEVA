@@ -60,6 +60,9 @@ const errorHandler = (err, req, res, next) => {
   if (!isServerError && Array.isArray(errors) && errors.length > 0) {
     body.errors = errors;
   }
+  if (!isServerError && err.details) {
+    body.details = err.details;
+  }
 
   return res.status(status).json(body);
 };
