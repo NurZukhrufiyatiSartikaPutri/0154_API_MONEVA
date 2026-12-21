@@ -5,7 +5,11 @@ const AppError = require('../utils/AppError');
  * Pencarian data milik pengguna. Semua query selalu dibatasi user_id dari token,
  * sehingga data pengguna lain tidak pernah terjangkau (REQ-AUTH-8).
  */
-const findOwnedSource = async (userId, id, { transaction, lock = false } = {}) => {
+const findOwnedSource = async (
+  userId,
+  id,
+  { transaction, lock = false, field = 'sourceId' } = {}
+) => {
   const source = await MoneySource.findOne({
     where: { id, userId },
     transaction,
@@ -13,7 +17,7 @@ const findOwnedSource = async (userId, id, { transaction, lock = false } = {}) =
   });
   if (!source) {
     throw new AppError(404, 'Sumber uang tidak ditemukan', 'SOURCE_NOT_FOUND', [
-      { field: 'sourceId', message: 'Sumber uang tidak ditemukan' },
+      { field, message: 'Sumber uang tidak ditemukan' },
     ]);
   }
   return source;

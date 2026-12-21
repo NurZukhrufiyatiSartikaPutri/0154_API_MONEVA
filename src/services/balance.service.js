@@ -10,14 +10,19 @@ const AppError = require('../utils/AppError');
  * @param {string} userId
  * @param {object} [options]
  * @param {string[]} [options.sourceIds]            batasi pada sumber uang tertentu
- * @param {string}   [options.excludeTransactionId] abaikan satu transaksi (dipakai saat edit)
+ * @param {string}   [options.excludeTransactionId] abaikan satu transaksi (dipakai saat edit transaksi)
+ * @param {string}   [options.excludeTransferId]    abaikan satu transfer beserta biaya adminnya (dipakai saat edit transfer)
  * @param {object}   [options.transaction]          Sequelize transaction
  * @returns {Promise<Map<string, number>>} peta id sumber uang -> saldo saat ini
  */
-const getBalances = async (userId, { sourceIds, excludeTransactionId, transaction } = {}) => {
+const getBalances = async (
+  userId,
+  { sourceIds, excludeTransactionId, excludeTransferId, transaction } = {}
+) => {
   const replacements = { userId };
   let sourceFilter = '';
-  let excludeFilter = '';
+  const trxExcludes = [];
+  let transferExclude = '';
 
   if (sourceIds) {
     if (sourceIds.length === 0) return new Map();
@@ -25,17 +30,23 @@ const getBalances = async (userId, { sourceIds, excludeTransactionId, transactio
     replacements.sourceIds = sourceIds;
   }
   if (excludeTransactionId) {
-    excludeFilter = 'AND t.id <> :excludeTransactionId';
+    trxExcludes.push('t.id <> :excludeTransactionId');
     replacements.excludeTransactionId = excludeTransactionId;
   }
+  if (excludeTransferId) {
+    trxExcludes.push('(t.transfer_id IS NULL OR t.transfer_id <> :excludeTransferId)');
+    transferExclude = 'AND tr.id <> :excludeTransferId';
+    replacements.excludeTransferId = excludeTransferId;
+  }
+  const trxExcludeSql = trxExcludes.length ? `AND ${trxExcludes.join(' AND ')}` : '';
 
   const rows = await sequelize.query(
     `SELECT s.id,
        (s.initial_balance
         + COALESCE((SELECT SUM(CASE WHEN t.type = 'INCOME' THEN t.amount ELSE -t.amount END)
-                    FROM transactions t WHERE t.source_id = s.id ${excludeFilter}), 0)
-        + COALESCE((SELECT SUM(tr.amount) FROM transfers tr WHERE tr.to_source_id = s.id), 0)
-        - COALESCE((SELECT SUM(tr.amount) FROM transfers tr WHERE tr.from_source_id = s.id), 0)
+                    FROM transactions t WHERE t.source_id = s.id ${trxExcludeSql}), 0)
+        + COALESCE((SELECT SUM(tr.amount) FROM transfers tr WHERE tr.to_source_id = s.id ${transferExclude}), 0)
+        - COALESCE((SELECT SUM(tr.amount) FROM transfers tr WHERE tr.from_source_id = s.id ${transferExclude}), 0)
        )::text AS current_balance
      FROM money_sources s
      WHERE s.user_id = :userId ${sourceFilter}`,
@@ -59,12 +70,18 @@ const ensureSufficientBalance = async ({
   sourceId,
   amount,
   excludeTransactionId,
+  excludeTransferId,
   confirmOverdraft,
   transaction,
+  extraDetails,
 }) => {
   if (confirmOverdraft === true) return;
 
-  const currentBalance = await getBalance(userId, sourceId, { excludeTransactionId, transaction });
+  const currentBalance = await getBalance(userId, sourceId, {
+    excludeTransactionId,
+    excludeTransferId,
+    transaction,
+  });
   const shortfallCents = toCents(amount) - toCents(currentBalance);
 
   if (shortfallCents > 0) {
@@ -73,7 +90,7 @@ const ensureSufficientBalance = async ({
       'Nominal melebihi saldo sumber uang. Kirim confirmOverdraft: true untuk tetap melanjutkan.',
       'INSUFFICIENT_BALANCE',
       undefined,
-      { currentBalance, amount, shortfall: fromCents(shortfallCents) }
+      { currentBalance, amount, shortfall: fromCents(shortfallCents), ...(extraDetails || {}) }
     );
   }
 };
