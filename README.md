@@ -143,6 +143,26 @@ Semua PK bertipe `UUID`, nominal `NUMERIC(15,2)` (tanpa `FLOAT`), dan seluruh fo
 | POST | `/api/v1/transactions` | Bearer | Catat pemasukan/pengeluaran (`201`) + `budgetAlert` |
 | PUT | `/api/v1/transactions/:id` | Bearer | Ubah transaksi + `budgetAlert` |
 | DELETE | `/api/v1/transactions/:id` | Bearer | Hapus transaksi + `budgetAlert` |
+| GET | `/api/v1/transfers` | Bearer | Riwayat transfer + filter (`from`, `to`, `sourceId`), paginasi (`page`, `limit`) |
+| POST | `/api/v1/transfers` | Bearer | Catat transfer atomik (`201`) + transaksi biaya admin bila `adminFee > 0` |
+| PUT | `/api/v1/transfers/:id` | Bearer | Ubah transfer secara atomik & sinkronkan biaya admin |
+| DELETE | `/api/v1/transfers/:id` | Bearer | Hapus transfer beserta transaksi biaya admin terkait |
+| GET | `/api/v1/budgets?month=YYYY-MM` | Bearer | Daftar anggaran beserta `usedAmount`, `remainingAmount`, `usedPercent`, `status` |
+| POST | `/api/v1/budgets` | Bearer | Buat anggaran kategori pengeluaran (`201`) |
+| PUT | `/api/v1/budgets/:id` | Bearer | Ubah `limitAmount` atau `alertThreshold` anggaran |
+| DELETE | `/api/v1/budgets/:id` | Bearer | Hapus anggaran |
+| GET | `/api/v1/reports/summary` | Bearer | Ringkasan pemasukan, pengeluaran, dan selisih (`?from=&to=&sourceId=`) |
+| GET | `/api/v1/reports/by-category` | Bearer | Agregasi per kategori + persentase (`?from=&to=&sourceId=&type=`) |
+| GET | `/api/v1/reports/trend` | Bearer | Tren arus kas per `day`, `week`, atau `month` (`?from=&to=&sourceId=&groupBy=`) |
+| GET | `/api/v1/dashboard` | Bearer | Ringkasan dashboard (saldo aktif, arus kas bulan ini, anggaran kritis, 5 transaksi terbaru, target berjalan) |
+| GET | `/api/v1/savings-goals` | Bearer | Daftar target tabungan beserta progres & status |
+| POST | `/api/v1/savings-goals` | Bearer | Buat target tabungan (`201`; `initialAmount > 0` menjadi setoran pertama) |
+| GET | `/api/v1/savings-goals/:id` | Bearer | Detail target tabungan beserta riwayat setoran dan `daysRemaining` |
+| PUT | `/api/v1/savings-goals/:id` | Bearer | Ubah nama, nominal target, atau tanggal target |
+| DELETE | `/api/v1/savings-goals/:id` | Bearer | Hapus target tabungan beserta seluruh setorannya (`ON DELETE CASCADE`) |
+| POST | `/api/v1/savings-goals/:id/contributions` | Bearer | Tambah setoran tabungan (`201`) |
+| PUT | `/api/v1/savings-goals/:id/contributions/:cid` | Bearer | Ubah setoran tabungan & hitung ulang progres/status |
+| DELETE | `/api/v1/savings-goals/:id/contributions/:cid` | Bearer | Hapus setoran tabungan & hitung ulang progres/status |
 
 Contoh `POST /api/v1/auth/register`:
 
@@ -182,7 +202,7 @@ Format error terstruktur (error per kolom memudahkan aplikasi mobile menampilkan
 }
 ```
 
-Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `CATEGORY_TYPE_MISMATCH` (400), `INVALID_CREDENTIALS` (401, pesan umum), `UNAUTHORIZED` / `INVALID_TOKEN` / `TOKEN_EXPIRED` (401), `NOT_FOUND` / `SOURCE_NOT_FOUND` / `CATEGORY_NOT_FOUND` / `TRANSACTION_NOT_FOUND` (404), `EMAIL_ALREADY_EXISTS` / `SOURCE_NAME_EXISTS` / `CATEGORY_NAME_EXISTS` / `SOURCE_INACTIVE` / `CATEGORY_IN_USE` / `BUDGET_CONFLICT` / `INSUFFICIENT_BALANCE` / `TRANSFER_FEE_TRANSACTION` (409).
+Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `CATEGORY_TYPE_MISMATCH` (400), `SAME_SOURCE` (400), `INVALID_CREDENTIALS` (401, pesan umum), `UNAUTHORIZED` / `INVALID_TOKEN` / `TOKEN_EXPIRED` (401), `NOT_FOUND` / `SOURCE_NOT_FOUND` / `CATEGORY_NOT_FOUND` / `TRANSACTION_NOT_FOUND` / `TRANSFER_NOT_FOUND` / `BUDGET_NOT_FOUND` / `SAVINGS_GOAL_NOT_FOUND` / `CONTRIBUTION_NOT_FOUND` (404), `EMAIL_ALREADY_EXISTS` / `SOURCE_NAME_EXISTS` / `CATEGORY_NAME_EXISTS` / `SOURCE_INACTIVE` / `CATEGORY_IN_USE` / `BUDGET_CONFLICT` / `BUDGET_ALREADY_EXISTS` / `INSUFFICIENT_BALANCE` / `TRANSFER_FEE_TRANSACTION` (409).
 
 ### Aturan Bisnis Khusus (Sumber Uang, Kategori, Transaksi)
 
@@ -190,6 +210,13 @@ Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `CATEG
 - **Hapus / Pindah Kategori (`409 CATEGORY_IN_USE`):** Kategori yang masih dipakai transaksi atau anggaran ditolak `409` beserta jumlah pemakaian. Kirim `moveToCategoryId` (query atau body JSON) dengan kategori bertipe sama untuk memindahkan data secara atomik lalu menghapus kategori asal (REQ-CAT-4).
 - **Peringatan Anggaran (`budgetAlert`):** Respons `POST`, `PUT`, dan `DELETE /api/v1/transactions` selalu menyertakan field `budgetAlert` bernilai `NEAR_LIMIT`, `EXCEEDED`, atau `null` tanpa menghalangi penyimpanan transaksi (REQ-BDG-5 s.d. 7).
 - **Sumber Uang Arsip & Biaya Admin:** Sumber uang yang sudah dipakai transaksi/transfer diarsipkan (`is_active = false`) saat dihapus dan ditolak (`409 SOURCE_INACTIVE`) untuk transaksi baru. Transaksi biaya admin (`transferId` terisi) tidak dapat diubah/dihapus langsung dari `/transactions` (`409 TRANSFER_FEE_TRANSACTION`).
+
+### Aturan Bisnis Khusus (Transfer, Anggaran, Laporan, Dashboard, Tabungan)
+
+- **Transfer Atomik (`REQ-TRF-1..8`):** Dijalankan dalam satu Sequelize DB Transaction dengan penguncian baris terurut (bebas deadlock). Saldo asal dicek terhadap `amount + adminFee` (`409 INSUFFICIENT_BALANCE` kecuali `confirmOverdraft: true`). Jika `adminFee > 0`, transaksi `EXPENSE` dibuat/diubah/dihapus otomatis di sumber asal dengan `transfer_id` terisi. Nilai transfer tidak dihitung di anggaran maupun laporan arus kas.
+- **Manajemen Anggaran (`REQ-BDG-1..8`):** Hanya untuk kategori `EXPENSE`, unik per `(user_id, category_id, period_month)` dengan `period_month` tanggal 1 (`YYYY-MM-01`). Pemakaian dihitung dari seluruh sumber uang dengan status `SAFE`, `NEAR_LIMIT`, atau `EXCEEDED`.
+- **Laporan Keuangan & Dashboard (`REQ-RPT-1..7`, `REQ-DSH-1..6`):** Seluruh agregasi dijalankan di PostgreSQL hanya dari tabel `transactions` (tanpa transfer dan tabungan). Mendukung filter periode (default bulan berjalan), `sourceId`, serta tren `day|week|month`.
+- **Target Tabungan (`REQ-SAV-1..11`):** Hanya pencatatan progres (tidak mengubah saldo, anggaran, maupun laporan). `initialAmount > 0` dicatat sebagai setoran pertama dalam DB transaction. `collectedAmount = SUM(amount)`, persentase dibatasi maksimal `100%`, status otomatis `Tercapai`/`Berjalan`, serta `isOverdue: true` (`statusLabel: "Terlambat"`) bila lewat `target_date` namun masih `Berjalan`.
 
 ## Log Pertemuan 9–13
 
@@ -213,7 +240,7 @@ Kode error utama: `VALIDATION_ERROR` (400), `INVALID_OLD_PASSWORD` (400), `CATEG
 |---|---|---|
 | 18 Des 2026 | Konfigurasi Sequelize + PostgreSQL lokal; 8 model tabel beserta relasi dan constraint sesuai SRS v0.6; autentikasi (Register + seeder kategori bawaan, Login JWT, Ubah Kata Sandi); 15 uji otomatis | Selesai |
 | 19–20 Des 2026 | API Manajemen Sumber Uang (saldo dinamis + arsip/hapus), Manajemen Kategori (validasi duplikat + pindah kategori `moveToCategoryId`), dan Transaksi (CRUD, filter/pencarian/paginasi, overdraft `409`, `budgetAlert`); 43 uji otomatis lolos | Selesai |
-| 20 Des 2026 | Transfer, Anggaran, Laporan, Dashboard, Target Tabungan + verifikasi seluruh endpoint | Belum dimulai |
+| 20–21 Des 2026 | API Transfer atomik (+ biaya admin), Anggaran, Laporan (`summary`, `by-category`, `trend`), Dashboard, dan Target Tabungan + Setoran; verifikasi seluruh endpoint (61 uji otomatis lolos, 0 error) | Selesai (Backend 100%) |
 
 ## Rencana Selanjutnya
 
